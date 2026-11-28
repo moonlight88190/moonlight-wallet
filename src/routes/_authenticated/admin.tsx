@@ -525,7 +525,9 @@ function Admin() {
         )}
         {section === "transactions" && <TransactionsSection token={token} />}
         {section === "balance" && <BalanceSection token={token} users={users} onDone={refresh} />}
-        {section === "users" && <UsersSection users={users} token={token} onDone={refresh} />}
+        {section === "users" && (
+          <UsersSection users={users} withdrawals={withdrawals} token={token} onDone={refresh} />
+        )}
         {section === "controls" && (
           <ControlsSection
             token={token}
@@ -1191,7 +1193,7 @@ function WithdrawalsSection({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs bg-secondary/30 p-3 rounded-xl">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 text-xs bg-secondary/30 p-3 rounded-xl">
               <div>
                 <p className="text-muted-foreground">Beneficiary / Email:</p>
                 <p className="font-semibold text-foreground truncate">{batch.beneficiaryName}</p>
@@ -1206,6 +1208,12 @@ function WithdrawalsSection({
                 <p className="text-muted-foreground">Destination Account / UPI:</p>
                 <p className="font-mono font-semibold text-foreground truncate">
                   {batch.upiId || batch.email || "N/A"}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Withdrawal phone:</p>
+                <p className="font-semibold text-foreground break-words">
+                  {batch.primaryWithdrawal.phone || "Not provided"}
                 </p>
               </div>
             </div>
@@ -1264,17 +1272,22 @@ function WithdrawalsSection({
                             key={subW.id}
                             className="py-2 flex items-center justify-between gap-2 flex-wrap"
                           >
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-xs font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-md">
-                                {subW.reference}
-                              </span>
-                              {subW.reference === batch.primaryReference && (
-                                <span className="text-[9px] font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded-full uppercase">
-                                  Primary Ref
+                            <div className="flex flex-col items-start gap-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono text-xs font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-md">
+                                  {subW.reference}
                                 </span>
-                              )}
-                              <span className="text-[11px] text-muted-foreground">
-                                {new Date(subW.created_at).toLocaleString()}
+                                {subW.reference === batch.primaryReference && (
+                                  <span className="text-[9px] font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded-full uppercase">
+                                    Primary Ref
+                                  </span>
+                                )}
+                                <span className="text-[11px] text-muted-foreground">
+                                  {new Date(subW.created_at).toLocaleString()}
+                                </span>
+                              </div>
+                              <span className="text-[10px] text-muted-foreground break-all">
+                                Phone: {subW.phone || "Not provided"}
                               </span>
                             </div>
                             <div className="flex items-center gap-3">
@@ -1706,10 +1719,12 @@ function WithdrawalsSection({
 
 function UsersSection({
   users,
+  withdrawals,
   token,
   onDone,
 }: {
   users: AdminUser[];
+  withdrawals: WithdrawalItem[];
   token: string;
   onDone: () => void;
 }) {
@@ -1732,34 +1747,44 @@ function UsersSection({
   const [userHistoryLoading, setUserHistoryLoading] = useState(false);
   const [userHistoryData, setUserHistoryData] = useState<{
     transactions: any[];
-    withdrawals: any[];
+    withdrawals: WithdrawalItem[];
   }>({
     transactions: [],
     withdrawals: [],
   });
   const [busy, setBusy] = useState(false);
 
+  const withdrawalPhoneByUser = useMemo(() => {
+    const phoneByUser = new Map<string, string>();
+    const newestFirst = [...withdrawals].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    );
+    for (const withdrawal of newestFirst) {
+      const phone = withdrawal.phone?.trim();
+      if (phone && !phoneByUser.has(withdrawal.user_id)) {
+        phoneByUser.set(withdrawal.user_id, phone);
+      }
+    }
+    return phoneByUser;
+  }, [withdrawals]);
+
   async function handleOpenHistory(user: AdminUser) {
     setSelectedUserForHistory(user);
     setUserHistoryLoading(true);
     try {
-      const [txRes, wdRes] = await Promise.all([
-        supabase
-          .from("transactions")
-          .select("*")
-          .or(`sender_wallet_id.eq.${user.id},recipient_wallet_id.eq.${user.id}`)
-          .order("created_at", { ascending: false })
-          .limit(20),
-        supabase
-          .from("withdrawals")
-          .select("*")
-          .eq("user_id", user.user_id)
-          .order("created_at", { ascending: false })
-          .limit(20),
-      ]);
+      const txRes = await supabase
+        .from("transactions")
+        .select("*")
+        .or(`sender_wallet_id.eq.${user.id},recipient_wallet_id.eq.${user.id}`)
+        .order("created_at", { ascending: false })
+        .limit(20);
+      const userWithdrawals = withdrawals
+        .filter((withdrawal) => withdrawal.user_id === user.user_id)
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .slice(0, 20);
       setUserHistoryData({
         transactions: txRes.data || [],
-        withdrawals: wdRes.data || [],
+        withdrawals: userWithdrawals,
       });
     } catch (err) {
       toast.error((err as Error).message);
@@ -1952,6 +1977,9 @@ function UsersSection({
                     <span>·</span>
                     <span className="font-mono text-foreground font-semibold">{u.wallet_code}</span>
                   </div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Withdrawal phone: {withdrawalPhoneByUser.get(u.user_id) || "Not provided"}
+                  </p>
                 </div>
 
                 {/* Balance & Country display */}
@@ -2341,6 +2369,11 @@ function UsersSection({
                               </p>
                               <p className="text-[10px] text-muted-foreground">
                                 {new Date(w.created_at).toLocaleString()}
+                              </p>
+                              <p className="mt-1 text-[10px] text-muted-foreground break-all">
+                                <span className="font-medium text-foreground">Phone:</span>{" "}
+                                {w.phone || "Not provided"}
+                                {w.upi_id ? ` · Destination: ${w.upi_id}` : ""}
                               </p>
                             </div>
                             <div className="text-right">
